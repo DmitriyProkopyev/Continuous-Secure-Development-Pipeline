@@ -4,58 +4,102 @@ set -Euo pipefail
 trap 'rc=$?; echo "ERROR rc=$rc at line $LINENO: $BASH_COMMAND" >&2' ERR
 
 BASE_PATH="/home/control/NCSFinalProject/Continuous-Secure-Development-Pipeline"
+JUICE_NAME="juice-shop"
+JUICE_IMAGE="bkimminich/juice-shop:v19.0.0"
+JUICE_URL="http://localhost:3000"
 
-# Ensure output directories exist to avoid permission issues
 mkdir -p "${BASE_PATH}/reports/"{zap,nuclei,nikto,sqlmap}
 
-echo "Starting Juice Shop container..."
-# Run container in background
-CID=$(docker run -d --rm --name juice-shop -p 3000:3000 bkimminich/juice-shop:v19.0.0)
+container_exists() {
+  docker container inspect "$JUICE_NAME" >/dev/null 2>&1
+}
 
-# Ensure container is cleaned up even if scripts fail
+container_running() {
+  [[ "$(docker container inspect -f '{{.State.Running}}' "$JUICE_NAME" 2>/dev/null || echo false)" == "true" ]]
+}
+
+wait_until_ready() {
+  echo "Waiting for Juice Shop to be ready..."
+  timeout 60s bash -c "until curl -fsS ${JUICE_URL} >/dev/null; do sleep 2; done" \
+    || (echo "Juice Shop failed to become ready" >&2; return 1)
+  echo "Juice Shop is UP."
+}
+
+start_juice_shop() {
+  # Remove stale container if it exists (exited/created/etc.)
+  if container_exists && ! container_running; then
+    echo "Found stopped/crashed Juice Shop container. Removing it..."
+    docker rm -f "$JUICE_NAME" >/dev/null 2>&1 || true
+  fi
+
+  if container_running; then
+    echo "Juice Shop already running."
+    return 0
+  fi
+
+  echo "Starting Juice Shop container..."
+  docker run -d --name "$JUICE_NAME" -p 3000:3000 "$JUICE_IMAGE" >/dev/null
+  wait_until_ready
+}
+
+ensure_juice_shop() {
+  if ! container_running; then
+    echo "Juice Shop is not running (crashed or missing). Restarting..."
+    start_juice_shop
+  fi
+}
+
 cleanup() {
-  echo "Stopping Juice Shop container..."
-  docker kill "$CID" || true 
-  # No need for rm because --rm was used in run
+  echo "Cleanup: stopping/removing Juice Shop container if present..."
+  if container_running; then
+    docker stop "$JUICE_NAME" >/dev/null 2>&1 || true
+  fi
+  # Remove either way (running or already crashed/stopped)
+  docker rm -f "$JUICE_NAME" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
-# Wait for the application to actually accept connections
-echo "Waiting for Juice Shop to be ready..."
-timeout 60s bash -c 'until curl -s http://localhost:3000 > /dev/null; do sleep 2; done' || (echo "Juice Shop failed to start" && exit 1)
-echo "Juice Shop is UP. Starting scans..."
+# Initial start
+start_juice_shop
+echo "Starting scans..."
 
-# 1. ZAP Scan (Fixed volume mount: semgrep -> zap)
+# 1) ZAP
+ensure_juice_shop
 docker run --rm --network host \
   -v "${BASE_PATH}/reports/zap":/zap/wrk/:rw \
   zaproxy/zap-stable:latest zap-baseline.py \
-  -t http://localhost:3000 -r report-noauth.html -J zap-report-noauth.json
+  -t "${JUICE_URL}" -r report-noauth.html -J zap-report-noauth.json
 
-# 2. Nuclei Scan
+# 2) Nuclei
+ensure_juice_shop
 docker run --rm --network host \
   -v "${BASE_PATH}/reports/nuclei":/app \
   projectdiscovery/nuclei:latest \
-  -u http://localhost:3000 -jsonl -o /app/nuclei-results.json
+  -u "${JUICE_URL}" -jsonl -o /app/nuclei-results.json
 
-# 3. Nikto Scan
+# 3) Nikto
+ensure_juice_shop
 docker run --rm --network host \
   -v "${BASE_PATH}/reports/nikto":/tmp \
-  sullo/nikto:latest \
-  -h http://localhost:3000 -o /tmp/nikto-results.txt
+  ghcr.io/sullo/nikto:latest \
+  -h "${JUICE_URL}" -o /tmp/nikto-results.txt
 
-# 4. SQLMap (Search)
-docker run --rm --network container:juice-shop \
+# 4) SQLMap (Search)
+ensure_juice_shop
+docker run --rm --network host \
   -v "${BASE_PATH}/reports/sqlmap":/output \
   sqlmapproject/sqlmap \
-  -u "http://localhost:3000/rest/products/search?q=*" \
+  -u "${JUICE_URL}/rest/products/search?q=*" \
   --dbms=sqlite --batch --level=3 --risk=2 --technique=B --threads=5 --output-dir=/output
 
-# 5. SQLMap (Login)
-docker run --rm --network container:juice-shop \
+# 5) SQLMap (Login)
+ensure_juice_shop
+docker run --rm --network host \
   -v "${BASE_PATH}/reports/sqlmap":/output \
   sqlmapproject/sqlmap \
-  -u "http://localhost:3000/rest/user/login" \
+  -u "${JUICE_URL}/rest/user/login" \
   --data '{"email":"*","password":"test"}' \
   --method POST \
   --headers='Content-Type: application/json' \
-  --dbms=sqlite --batch --level=5 --risk=3 --technique=BT --threads=5 --output-dir=/output --dump
+  --dbms=sqlite --batch --level=5 --risk=3 --technique=BT --threads=5 --risk=3 --output-dir=/output --dump
+
