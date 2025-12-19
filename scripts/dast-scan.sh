@@ -79,23 +79,35 @@ cleanup() {
     docker stop "$JUICE_NAME" >/dev/null 2>&1 || true
   fi
 
-  # Remove either way (running/stopped/missing). -f handles running containers. [web:125]
   docker rm -f "$JUICE_NAME" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
-# Run a scanner, but never crash the whole script due to its failure.
 run_scanner() {
   local name="$1"
   shift
 
+  if [[ $# -eq 0 ]]; then
+    warn "Scanner '${name}' has no command configured. Skipping."
+    return 0
+  fi
+
   ensure_juice_shop
 
   log "=== Running: ${name} ==="
+
+  # Disable ERR trap for the scanner run, and don't use 'set -e' for it.
+  local rc=0
+  local old_trap
+  old_trap="$(trap -p ERR)"         # capture current ERR trap
+  trap - ERR                        # disable ERR trap
+
   set +e
   "$@"
-  local rc=$?
+  rc=$?
   set -e
+
+  eval "$old_trap" >/dev/null 2>&1 || true  # restore ERR trap (best-effort)
 
   if [[ $rc -ne 0 ]]; then
     warn "Scanner '${name}' failed (rc=$rc). Continuing."
