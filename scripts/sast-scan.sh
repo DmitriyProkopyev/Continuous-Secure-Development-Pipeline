@@ -1,5 +1,7 @@
 #!/bin/bash
-set -euo pipefail
+set -Euo pipefail
+
+trap 'rc=$?; echo "ERROR rc=$rc at line $LINENO: $BASH_COMMAND" >&2' ERR
 
 # Centralized configuration
 BASE_PATH="/home/control/NCSFinalProject/Continuous-Secure-Development-Pipeline"
