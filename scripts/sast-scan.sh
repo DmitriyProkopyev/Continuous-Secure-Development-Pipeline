@@ -17,7 +17,7 @@ else
 fi
 
 # Run 1: JSON Output (Machine Readable)
-docker run --rm \
+docker run --rm --dns 8.8.8.8 \
   -v "${TARGET_DIR}":/src \
   -v "${REPORT_DIR}":/output \
   semgrep/semgrep:latest semgrep \
@@ -26,11 +26,10 @@ docker run --rm \
   --json --output=/output/semgrep-results.json /src
 
 # Run 2: Text Output (Human Readable)
-docker run --rm \
+docker run --rm --dns 8.8.8.8 \
   -v "${TARGET_DIR}":/src \
   -v "${REPORT_DIR}":/output \
   semgrep/semgrep:latest semgrep \
   --config=p/security-audit \
   --config=p/owasp-top-ten \
   --text --output=/output/semgrep-report.txt /src
-
