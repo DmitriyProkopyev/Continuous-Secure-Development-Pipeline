@@ -12,8 +12,7 @@ log()  { echo "[dast] $*"; }
 warn() { echo "[dast][WARN] $*" >&2; }
 err()  { echo "[dast][ERROR] $*" >&2; }
 
-# Only treat truly unexpected script errors as fatal.
-# Scanner failures are handled explicitly (no ERR trap spam).
+
 fatal() {
   local rc=$?
   err "FATAL rc=$rc at line $LINENO: $BASH_COMMAND"
@@ -32,17 +31,17 @@ container_running() {
 wait_until_ready() {
   log "Waiting for Juice Shop to be ready..."
 
-  # Curl may fail during warm-up; that's fine. We only fail if timeout hits.
-  if timeout 60s bash -c "
-    until curl -fsS --max-time 2 '${JUICE_URL}' >/dev/null; do
-      sleep 2
-    done
-  "; then
-    log "Juice Shop is UP."
-    return 0
-  fi
+  local deadline=$((SECONDS + 60))
 
-  # If we get here, timeout hit (typically rc=124) or some other failure occurred.
+  while (( SECONDS < deadline )); do
+    # Expected during warm-up: connection reset/empty reply/etc.
+    if curl -fsS --max-time 2 "${JUICE_URL}" >/dev/null 2>&1; then
+      log "Juice Shop is UP."
+      return 0
+    fi
+    sleep 2
+  done
+
   err "Juice Shop failed to become ready (timeout)."
   return 1
 }
